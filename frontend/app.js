@@ -1,4 +1,5 @@
-const API = location.port === "8000" ? "" : "http://127.0.0.1:8000";
+const isLocal = ["localhost", "127.0.0.1"].includes(location.hostname);
+const API = isLocal && location.port !== "8000" ? "http://127.0.0.1:8000" : "";
 const FEATS = [["Clump Thickness", "Thickness of the cell clump"], ["Uniformity of Cell Size", "Uniformity of cell size"],
   ["Uniformity of Cell Shape", "Uniformity of cell shape"], ["Marginal Adhesion", "Marginal adhesion between cells"],
   ["Single Epithelial Cell Size", "Size of a single epithelial cell"], ["Bare Nuclei", "Bare nuclei (can be left empty)"],
@@ -166,7 +167,7 @@ function dashboard() {
 }
 
 const manualPane = () => `<div class="fg">${FEATS.map(([n, h], i) => `<div class="fc" data-i="${i}"><div class="ft"><span class="num">${i + 1}</span><span>${n}</span><span class="hlp" title="${h}">${ic("circle-help")}</span></div><div class="st"><button class="icb" data-d="-1" aria-label="Decrease ${n}">${ic("minus")}</button><input type="number" min="1" max="10" step="1" inputmode="numeric" placeholder="—" value="${S.vals[i]}" aria-label="${n}"><button class="icb" data-d="1" aria-label="Increase ${n}">${ic("plus")}</button></div></div>`).join("")}</div>`;
-const csvPane = () => `<div class="drop" id="drop">${ic("cloud-upload")}<p><b>Drag your CSV file here or browse your files.</b></p><small>CSV only · 200 KB max. · 100 rows max.</small><br><button class="btn" id="br">Browse Files</button><input type="file" id="file" accept=".csv" hidden><p class="ok-t" id="fi">${S.csv ? `${esc(S.csv.name)} : ${S.csv.rows.length} row(s) ready` : ""}</p></div><button class="btn" id="tpl">${ic("download")}Download template</button>`;
+const csvPane = () => `<div class="drop" id="drop">${ic("cloud-upload")}<p><b>Drag your CSV file here or browse your files.</b></p><small>CSV only · 200 KB max. · 100 rows max.</small><br><button class="btn" id="br">Browse Files</button><input type="file" id="file" accept=".csv" hidden><p class="ok-t" id="fi">${S.csv ? `${esc(S.csv.name)} : ${S.csv.rows.length} row(s) ready` : ""}</p></div>`;
 function normDate(v, row) {
   v = (v || "").trim().replace(/"/g, ""); if (!v) return "";
   const m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); if (m) v = `${m[3]}-${m[2]}-${m[1]}`;
@@ -182,7 +183,9 @@ function parseCSV(txt) {
   if (miss.length) throw new Error("Missing columns: " + miss.join(", "));
   if (L.length - 1 > 100) throw new Error("100 rows maximum.");
   const rows = L.slice(1).map((l, r) => { const c = l.split(sep); return idx.map((j, i) => { const v = (c[j] || "").trim().replace(/"/g, ""); if (v === "" || v === "?") { if (i === 5) return null; throw new Error(`Row ${r + 2}: "${FEATS[i][0]}" is empty.`); } const n = Number(v); if (!Number.isInteger(n) || n < 1 || n > 10) throw new Error(`Row ${r + 2}: "${FEATS[i][0]}" must be an integer between 1 and 10.`); return n; }); });
-  const ci = Math.max(H.indexOf("patient name"), H.indexOf("patient")), names = ci >= 0 ? L.slice(1).map(l => (l.split(sep)[ci] || "").trim().replace(/"/g, "")) : null;
+  const ci = Math.max(H.indexOf("patient name"), H.indexOf("patient"));
+  if (ci < 0) throw new Error("Missing column: Patient Name.");
+  const names = L.slice(1).map((l, r) => { const n = (l.split(sep)[ci] || "").trim().replace(/"/g, "").replace(/\s+/g, " "); if (!n) throw new Error(`Row ${r + 2}: "Patient Name" is empty.`); if (n.length > 120 || !/\p{L}/u.test(n)) throw new Error(`Row ${r + 2}: invalid patient name (letters only, 120 characters maximum).`); return n; });
   const di = Math.max(H.indexOf("analysis date"), H.indexOf("date")), dates = di >= 0 ? L.slice(1).map((l, r) => normDate(l.split(sep)[di], r + 2)) : null;
   return { rows, names, dates };
 }
@@ -195,13 +198,13 @@ function manualRow() {
 function analyse() {
   const m = S.mode;
   shell("analyse", "New Cellular Analysis", "Enter the 9 cellular characteristics to run a prediction.", `<div class="grid-a"><div class="card"><div class="ch"><div class="ttl"><span class="ico">${ic("pencil")}</span><h3>Cellular Characteristics</h3></div></div>
-  <div class="aid"><label class="f" for="pname">Patient full name</label><div class="inp">${ic("user")}<input id="pname" value="${esc(S.pname)}" maxlength="120" placeholder="First name Last name" autocomplete="off"></div><small class="mut">The Analysis ID is generated automatically. For a CSV file, this name is used for every row unless the file has a “Patient Name” column. An optional “Analysis Date” column (YYYY-MM-DD) sets the date of each analysis.</small></div>
+  ${m === "manual" ? `<div class="aid"><label class="f" for="pname">Patient full name</label><div class="inp">${ic("user")}<input id="pname" value="${esc(S.pname)}" maxlength="120" placeholder="First name Last name" autocomplete="off"></div><small class="mut">The Analysis ID is generated automatically.</small></div>` : ""}
   <div class="tabs"><button data-m="manual" class="${m === "manual" ? "on" : ""}">${ic("pencil")}Manual Entry</button><button data-m="csv" class="${m === "csv" ? "on" : ""}">${ic("upload")}Import CSV File</button></div>
-  ${m === "manual" ? manualPane() : csvPane()}<div class="info">${ic("info")}Values must be between 1 and 10. "Bare Nuclei" can be left empty.</div><div class="err" id="err" role="alert"></div>
+  ${m === "manual" ? manualPane() : csvPane()}<div class="info">${ic("info")}${m === "csv" ? "Required columns: “Patient Name” and the 9 cellular characteristics. Optional: “Analysis Date” (YYYY-MM-DD). Values must be between 1 and 10; “Bare Nuclei” can be left empty." : "Values must be between 1 and 10. \"Bare Nuclei\" can be left empty."}</div><div class="err" id="err" role="alert"></div>
   <button class="btn big grad" id="go">${ic("sparkles")}Run Prediction</button></div>
   <div><div class="card" id="res"></div></div></div>`);
   const err = t => $("#err").textContent = t;
-  $("#pname").oninput = e => { S.pname = e.target.value; };
+  const pn = $("#pname"); if (pn) pn.oninput = e => { S.pname = e.target.value; };
   $$("[data-m]").forEach(b => b.onclick = () => { S.mode = b.dataset.m; S.res = null; analyse(); });
   if (m === "manual") $$(".fc").forEach(c => { const i = +c.dataset.i, inp = $("input", c); inp.oninput = () => { S.vals[i] = inp.value; c.classList.remove("bad"); };
     $$("[data-d]", c).forEach(b => b.onclick = () => { const cur = inp.value === "" ? null : Number(inp.value); inp.value = S.vals[i] = String(cur === null ? 1 : Math.min(10, Math.max(1, cur + +b.dataset.d))); c.classList.remove("bad"); }); });
@@ -210,12 +213,11 @@ function analyse() {
       const r = new FileReader(); r.onload = () => { try { const pc = parseCSV(r.result); S.csv = { name: file.name, rows: pc.rows, names: pc.names, dates: pc.dates }; $("#fi").textContent = `${file.name} : ${S.csv.rows.length} row(s) ready`; toast("CSV file imported."); } catch (e) { S.csv = null; $("#fi").textContent = ""; err(e.message); } }; r.readAsText(file); };
     $("#br").onclick = () => f.click(); f.onchange = () => load(f.files[0]);
     const d = $("#drop"); d.ondragover = e => { e.preventDefault(); d.classList.add("over"); }; d.ondragleave = () => d.classList.remove("over"); d.ondrop = e => { e.preventDefault(); d.classList.remove("over"); load(e.dataTransfer.files[0]); };
-    $("#tpl").onclick = () => { const t = "Patient Name,Analysis Date," + FEATS.map(f => f[0]).join(",") + "\n" + EXAMPLES.map((r, i) => `${["Jane Doe", "John Smith"][i]},${new Date(Date.now() - i * 35 * 864e5).toISOString().slice(0, 10)},` + r.join(",")).join("\n") + "\n"; const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/csv" })); a.download = "breastcare_template.csv"; a.click(); };
   }
   $("#go").onclick = async () => {
     err(""); let rows;
     try { if (m === "csv") { if (!S.csv) throw new Error("Import a CSV file first."); rows = S.csv.rows; } else rows = [manualRow()]; } catch (e) { return err(e.message); }
-    const names = getNames(rows.length), ne = checkNames(names); if (ne) { $("#pname").focus(); return err(ne); }
+    const names = getNames(rows.length), ne = checkNames(names); if (ne) { if (pn) pn.focus(); return err(ne); }
     const b = $("#go"); b.disabled = true;
     try { const r = await api("/predict-batch", { method: "POST", body: { rows } }); S.res = { rows, names, dates: S.mode === "csv" && S.csv ? S.csv.dates : null, out: r.results }; S.saved = null; renderRes(); } catch (e) { err(e.message); toast(e.message, "err"); } finally { b.disabled = false; }
   };
@@ -223,8 +225,18 @@ function analyse() {
 }
 async function saveRes() {
   if (S.saved) return S.saved;
-  const r = await api("/analyses", { method: "POST", body: { rows: S.res.rows, patients: S.res.names, dates: S.res.dates } });
-  S.saved = r.analyses; S.list = [...r.analyses, ...S.list].sort((a, b) => b.created.localeCompare(a.created) || b.id - a.id); toast(r.analyses.length > 1 ? `${r.analyses.length} analyses saved.` : "Analysis saved."); return S.saved;
+  if (S.saving) return S.saving;
+  S.saving = (async () => {
+    try {
+      const r = await api("/analyses", { method: "POST", body: { rows: S.res.rows, patients: S.res.names, dates: S.res.dates } });  // INSERT en base (transaction)
+      S.saved = r.analyses;
+      try { S.list = (await api("/analyses")).analyses; }  // l'historique est relu depuis la base
+      catch { S.list = [...r.analyses, ...S.list].sort((a, b) => b.created.localeCompare(a.created) || b.id - a.id); }
+      toast(r.analyses.length > 1 ? `${r.analyses.length} analyses saved.` : "Analysis saved.");
+      return S.saved;
+    } finally { S.saving = null; }
+  })();
+  return S.saving;
 }
 function renderRes() {
   const el = $("#res"), r = S.res;
@@ -240,16 +252,23 @@ function renderRes() {
     r.w = o.confidence;
     mid = `<div class="resv"><div class="rico ${CLS[o.label]}">${ic(o.label === "Bénin" ? "shield-check" : o.label === "Suspect" ? "shield-alert" : "shield-question")}</div>${badge(o.label)}<h2>Predicted result: ${T(o.label)}</h2><p class="mut">Patient: <b>${esc(r.names[0])}</b>${S.saved ? ` · Analysis ID: <b>${esc(S.saved[0].code)}</b>` : ""}</p></div><div class="conf"><div class="cr"><span>Confidence score</span><b>${pct(o.confidence)}</b></div><div class="bar"><i id="bar"></i></div></div><h4>${ic("lightbulb")}Recommendations</h4><ul class="rec">${REC[o.label].map(x => `<li>${ic("check")}${x}</li>`).join("")}</ul>`;
   }
-  el.innerHTML = head + mid + `<div class="btns"><button class="btn grad big" id="sv" ${S.saved ? "disabled" : ""}>${ic("save")}${S.saved ? "Analysis saved" : "Save Analysis"}</button>${batch ? "" : `<button class="btn big" id="pd">${ic("download")}Download PDF Report</button>`}<button class="btn big" id="nw">${ic("plus")}New Analysis</button></div>`;
+  el.innerHTML = head + mid + `<div class="btns"><button class="btn grad big" id="sv" ${S.saved ? "disabled" : ""}>${ic("save")}${S.saved ? "Analysis saved" : "Save Analysis"}</button>${batch ? "" : `<button class="btn big" id="pd">${ic("download")}Download PDF Report</button>`}${S.saved && !batch ? `<a class="btn big" href="#/historique">${ic("history")}View in History</a>` : ""}<button class="btn big" id="nw">${ic("plus")}New Analysis</button></div>`;
   icons(); setTimeout(() => { const b = $("#bar"); if (b) b.style.width = r.w * 100 + "%"; }, 60);
-  $("#sv").onclick = async () => { try { await saveRes(); renderRes(); } catch (e) { toast(e.message, "err"); } };
+  $("#sv").onclick = async () => {
+    const b = $("#sv"); b.disabled = true;
+    try {
+      await saveRes();
+      if (batch) { S.csv = null; S.res = null; S.saved = null; S.page = 1; S.q = ""; S.st = "Tous"; S.from = S.to = ""; location.hash = "#/historique"; }  // import CSV : direction l'historique
+      else renderRes();
+    } catch (e) { b.disabled = false; toast(e.message, "err"); }
+  };
   if (!batch) $("#pd").onclick = async () => { try { const s = await saveRes(); renderRes(); await pdf(s[0].id, s[0].code); } catch (e) { toast(e.message, "err"); } };
   $("#nw").onclick = () => { S.vals = Array(9).fill(""); S.pname = ""; S.csv = null; S.res = null; S.saved = null; analyse(); };
 }
 
-function getNames(n) { const base = S.pname.trim().replace(/\s+/g, " "); if (S.mode === "csv" && S.csv && S.csv.names) return S.csv.names.map(x => x.trim().replace(/\s+/g, " ")); return Array(n).fill(base); }
+function getNames(n) { if (S.mode === "csv") return (S.csv && S.csv.names) || []; return Array(n).fill(S.pname.trim().replace(/\s+/g, " ")); }
 function checkNames(names) {
-  if (names.some(x => !x)) return S.mode === "csv" ? "Enter the patient’s full name (used for every row) or add a “Patient Name” column to your file." : "Enter the patient’s first and last name.";
+  if (names.some(x => !x)) return S.mode === "csv" ? "Every row of the file needs a “Patient Name”." : "Enter the patient’s first and last name.";
   const bad = names.find(x => x.length > 120 || !/\p{L}/u.test(x)); if (bad) return `Invalid patient name “${bad.slice(0, 40)}”: use letters (120 characters maximum).`;
   return "";
 }

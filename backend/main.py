@@ -1,4 +1,4 @@
-"""BreastCare AI - API FastAPI : modèle .pkl + SQLite + authentification."""
+"""BreastCare AI - API FastAPI : modèle .pkl + MySQL + authentification."""
 import hashlib, io, json, os, re, secrets
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +21,9 @@ FEATURES = ["Clump Thickness", "Uniformity of Cell Size", "Uniformity of Cell Sh
 CFG = dict(host=os.getenv("BC_DB_HOST", "127.0.0.1"), port=int(os.getenv("BC_DB_PORT", "3306")),
            user=os.getenv("BC_DB_USER", "root"), password=os.getenv("BC_DB_PASSWORD", ""), charset="utf8mb4")
 DB_NAME = os.getenv("BC_DB_NAME", "breastcare")
+if os.getenv("BC_DB_SSL") == "1":
+    CFG.update(ssl_ca="/etc/ssl/certs/ca-certificates.crt",
+               ssl_verify_cert=True, ssl_verify_identity=True)
 
 app = FastAPI(title="BreastCare AI")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -241,18 +244,19 @@ def parse_date(d):
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # sans caractères ambigus (0/O, 1/I/L)
 
 
-def new_code(uid):
-    """Génère un Analysis ID aléatoire, unique pour l'utilisateur."""
-    for _ in range(30):
+def gen_code(used):
+    """Génère un Analysis ID aléatoire, unique pour l'utilisateur (used = codes déjà pris)."""
+    for _ in range(50):
         code = "BC-" + "".join(secrets.choice(CODE_CHARS) for _ in range(6))
-        if not sql("SELECT 1 AS x FROM analyses WHERE user_id=%s AND code=%s", (uid, code), "one"):
+        if code not in used:
+            used.add(code)
             return code
     raise HTTPException(500, "Could not generate a unique Analysis ID.")
 
 
 @app.post("/api/analyses")
 def save(b: SaveReq, u=Depends(current_user)):
-    res, saved = run(b.rows), []
+    res = run(b.rows)
     names = [" ".join(x.split()) for x in b.patients]
     if len(names) != len(b.rows):
         raise HTTPException(422, "One patient name is required per row.")
@@ -260,10 +264,25 @@ def save(b: SaveReq, u=Depends(current_user)):
         if not 1 <= len(x) <= 120 or not re.search(r"[^\W\d_]", x):
             raise HTTPException(422, "Enter the patient's first and last name (letters, 120 characters maximum).")
     stamps = [parse_date(b.dates[i] if b.dates and i < len(b.dates) else None) for i in range(len(b.rows))]
-    for row, r, name, stamp in zip(b.rows, res, names, stamps):
-        aid = sql("INSERT INTO analyses(user_id,created,inputs,proba,label,confidence,code,patient) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
-                  (u["id"], stamp, json.dumps(row), r["proba"], r["label"], r["confidence"], new_code(u["id"]), name))
-        saved.append(out(sql("SELECT * FROM analyses WHERE id=%s", (aid,), "one")))
+    # Une seule transaction : toutes les analyses sont enregistrées, ou aucune.
+    c = pymysql.connect(**CFG, database=DB_NAME, cursorclass=pymysql.cursors.DictCursor, autocommit=False)
+    try:
+        with c.cursor() as cur:
+            cur.execute("SELECT code FROM analyses WHERE user_id=%s", (u["id"],))
+            used = {r["code"] for r in cur.fetchall() if r["code"]}
+            ids = []
+            for row, r, name, stamp in zip(b.rows, res, names, stamps):
+                cur.execute("INSERT INTO analyses(user_id,created,inputs,proba,label,confidence,code,patient) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)",
+                            (u["id"], stamp, json.dumps(row), r["proba"], r["label"], r["confidence"], gen_code(used), name))
+                ids.append(cur.lastrowid)
+            cur.execute("SELECT * FROM analyses WHERE id IN (%s) ORDER BY id" % ",".join(["%s"] * len(ids)), ids)
+            saved = [out(r) for r in cur.fetchall()]
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
     return {"analyses": saved}
 
 
@@ -339,5 +358,13 @@ def report(aid: int, u=Depends(current_user)):
     return Response(buf.getvalue(), media_type="application/pdf")
 
 
+class NoCacheStatic(StaticFiles):
+    """Sert le frontend sans cache navigateur : une modification de app.js / style.css est visible tout de suite."""
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-store, max-age=0"
+        return resp
+
+
 if FRONT.exists():
-    app.mount("/", StaticFiles(directory=FRONT, html=True), name="frontend")
+    app.mount("/", NoCacheStatic(directory=FRONT, html=True), name="frontend")
